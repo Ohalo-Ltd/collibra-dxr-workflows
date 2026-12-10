@@ -20,6 +20,16 @@ import groovy.json.JsonSlurper
 // limit.") — or, with `refusalAsEmpty500`, as HTTP 500 with an empty body, the
 // form TRC saw on 9 Oct 2026. A row's size is its JSON length unless the file
 // sets rowBytes. A request that excludes every field ('*') returns the _id only.
+//
+// The classification-sync catalogue endpoints are served too:
+//   GET /api/tags               → `tags`       [[id, uuid, name, description, type], …]
+//   GET /api/metadata-extractors→ `extractors` [[id, uuid, name, description], …]
+//   GET /api/data-classes       → `dataClasses` a group map {regexes: [...], …},
+//                                 each item [id, uuid, name, type, description]
+// A list whose name ('tags'/'extractors'/'dataClasses') is in
+// `refuseCatalogueLists` is refused the same way an oversized body is — the
+// explicit error, or (with refusalAsEmpty500) an empty HTTP 500 — so the
+// workflow's response-size handling can be driven for a specific catalogue list.
 class FakeDataXray {
     List<Map> files = []
     Map<String, String> datasources = [:]          // id → name (filled from files too)
@@ -28,6 +38,10 @@ class FakeDataXray {
     int maxResultWindow = 10_000
     /** The Edge HTTP connection DataXray is reachable through (an External API task naming another fails). */
     String connectionName = 'data-xray'
+    List<Map> tags = []                             // GET /api/tags
+    List<Map> extractors = []                       // GET /api/metadata-extractors
+    Map<String, List<Map>> dataClasses = [:]        // GET /api/data-classes (group name → items)
+    Set<String> refuseCatalogueLists = [] as Set    // list names Collibra refuses as oversized
     List<Map> requests = []                         // [method:, path:, body: (parsed)]
     List<Map> queued = []                           // canned responses, consumed first
 
@@ -54,7 +68,19 @@ class FakeDataXray {
                 ? [status: 404, body: JsonOutput.toJson([message: "Datasource ${ds.group(1)} not found".toString()])]
                 : [status: 200, body: JsonOutput.toJson([id: ds.group(1) as long, name: name])]
         }
+        if (method == 'GET' && path == '/api/tags') { return catalogue('tags', tags) }
+        if (method == 'GET' && path == '/api/metadata-extractors') { return catalogue('extractors', extractors) }
+        if (method == 'GET' && path == '/api/data-classes') { return catalogue('dataClasses', dataClasses) }
         throw new IllegalStateException("FakeDataXray: no handler for ${method} ${path}")
+    }
+
+    // A catalogue list, or Collibra's oversize refusal when it is in refuseCatalogueLists.
+    private Map catalogue(String listName, Object payload) {
+        if (refuseCatalogueLists.contains(listName)) {
+            return refusalAsEmpty500 ? [status: 500, body: '', reason: 'Internal Server Error']
+                                     : [error: 'Response size exceeds the allowed limit.']
+        }
+        return [status: 200, body: JsonOutput.toJson(payload), reason: 'OK']
     }
 
     List<Map> searchRequests() { requests.findAll { it.path == '/api/indexed-files/search' } }
