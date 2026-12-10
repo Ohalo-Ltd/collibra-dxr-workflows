@@ -53,6 +53,7 @@ def startEdgeSync() {
     execution.setVariable('dxrSyncAnnotatorsComplete', false)
     execution.setVariable('dxrSyncQueue', '[]')
     execution.setVariable('dxrSyncFetched', 0)
+    execution.setVariable('dxrSyncSkippedLists', '[]')
     execution.setVariable('dxrStage', 'catalogue')
     execution.setVariable('dxrCatalogueIndex', 0)
     armEdgeRequest('GET', edgeSyncListRequests()[0].path, '')
@@ -73,6 +74,23 @@ def handleEdgeSyncPage(Map known, Closure onFatal) {
     def requests = edgeSyncListRequests()
     int idx = (execution.getVariable('dxrCatalogueIndex') ?: 0) as int
     if (!r.ok) {
+        if (stage == 'catalogue' && requests[idx].stage == 'extractors' && isEdgeRefusal(r)) {
+            // DataXray's extractor list does not fit under Collibra's response
+            // cap. Skip it — labels and annotators still sync — and remember
+            // that extractors must not be retired this run (their list was not
+            // seen). A deterministic size refusal would fail the same way on a
+            // retry, so advance without retrying (#11405). The proper fix, which
+            // fetches extractors piecewise so they sync anyway, is #11406.
+            loggerApi.warn("DataXray's extractor list exceeds Collibra's External API response limit — skipping it; extractors will not be synced or retired by this run")
+            def skipped = readJsonVariable('dxrSyncSkippedLists', [])
+            skipped << 'extractors'
+            execution.setVariable('dxrSyncSkippedLists', groovy.json.JsonOutput.toJson(skipped))
+            edgeResetRetries()
+            execution.setVariable('dxrCatalogueIndex', idx + 1)
+            armEdgeRequest('GET', requests[idx + 1].path, '')
+            execution.setVariable('hasMoreWork', true)
+            return
+        }
         if (stage == 'catalogue' && requests[idx].stage == 'dataClasses' && isEdgeRefusal(r)) {
             // The complete annotator list does not fit under Collibra's response
             // cap: fall back to the annotators-with-findings list + per-item detail,

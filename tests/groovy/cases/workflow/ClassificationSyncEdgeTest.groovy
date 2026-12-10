@@ -17,3 +17,55 @@ test('the Edge classification sync mirrors labels, annotators and extractors (ha
     assert fx.assets.values().any { it.typeId == ids.annotatorTypeId && it.name == 'Email' }
     assert r.var('syncFailed') != true
 }
+
+test('an oversized extractor list is skipped, not retried, and no extractor is retired', variant: 'edge') {
+    // An extractor already in Collibra, tagged by a previous sync, would be
+    // retired if the skipped (empty) list were trusted — the anti-goal guard.
+    def existing = classification('IBAN', 'extractor', indexId: '5', tags: ['dataxray-classification-sync'])
+    dxr.tags << [id: '7', uuid: UUID.randomUUID().toString(), name: 'Contacts', description: '', type: 'STANDARD']
+    dxr.dataClasses.regexes = [[id: '12', uuid: UUID.randomUUID().toString(), name: 'Email', type: 'Regular Expression', description: '']]
+    dxr.refuseCatalogueLists = ['extractors'] as Set
+
+    def r = run('sync-data-xray-classifications-nightly')
+
+    assert r.state == 'completed' : r.toString()
+    assert r.var('syncFailed') != true
+    assert status(existing) != 'Obsolete'                                   // not retired
+    assert fx.assets.values().any { it.typeId == ids.labelTypeId && it.name == 'Contacts' }   // label synced
+    assert fx.assets.values().any { it.typeId == ids.annotatorTypeId && it.name == 'Email' }  // annotator synced
+    assert r.var('syncFailures').toString().toLowerCase().contains('extractor')               // note present
+    assert dxr.requests.count { it.path == '/api/metadata-extractors' } == 1                  // not retried
+}
+
+test('the extractor skip also fires when the refusal is an empty HTTP 500', variant: 'edge') {
+    dxr.refusalAsEmpty500 = true
+    dxr.tags << [id: '7', uuid: UUID.randomUUID().toString(), name: 'Contacts', description: '', type: 'STANDARD']
+    dxr.refuseCatalogueLists = ['extractors'] as Set
+
+    def r = run('sync-data-xray-classifications-nightly')
+
+    assert r.state == 'completed' && r.var('syncFailed') != true
+}
+
+test('on-demand: a skipped extractor list reaches the results task, not Sync Failed', variant: 'edge') {
+    dxr.tags << [id: '7', uuid: UUID.randomUUID().toString(), name: 'Contacts', description: '', type: 'STANDARD']
+    dxr.refuseCatalogueLists = ['extractors'] as Set
+
+    def r = run('sync-data-xray-classifications')
+
+    assert r.var('syncFailed') != true
+    assert r.var('syncFailuresDisplay').toString().toLowerCase().contains('extractor')
+}
+
+test('a later run whose extractor list fits syncs and retires extractors normally', variant: 'edge') {
+    // Tagged by a previous sync, not in DataXray now: a healthy run must retire it.
+    def stale = classification('Old extractor', 'extractor', indexId: '9', tags: ['dataxray-classification-sync'])
+    dxr.tags << [id: '7', uuid: UUID.randomUUID().toString(), name: 'Contacts', description: '', type: 'STANDARD']
+    dxr.extractors << [id: '5', uuid: UUID.randomUUID().toString(), name: 'IBAN', description: '']
+    dxr.dataClasses.regexes = [[id: '12', uuid: UUID.randomUUID().toString(), name: 'Email', type: 'Regular Expression', description: '']]
+    // refuseCatalogueLists left empty: healthy run
+
+    run('sync-data-xray-classifications-nightly')
+
+    assert status(stale) == 'Obsolete'   // retirement resumes when the list is complete
+}

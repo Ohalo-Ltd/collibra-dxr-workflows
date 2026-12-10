@@ -16,11 +16,20 @@ def classifications = buildEdgeSyncCatalogue(readJsonVariable('classIndex', [:])
 loggerApi.info("DataXray catalogue assembled: ${classifications.size()} classification(s); syncing into Collibra")
 
 boolean annotatorsComplete = edgeSyncAnnotatorsComplete()
+// Any catalogue list the Edge loop skipped as oversized must not be retired this
+// run — its items were not seen, so a tagged-but-untouched asset of that type is
+// absent only because the list was skipped, not because DataXray deleted it.
+boolean extractorsSkipped = readJsonVariable('dxrSyncSkippedLists', []).contains('extractors')
+def noRetire = annotatorsComplete ? [] : [ids.annotatorTypeId]
+if (extractorsSkipped) { noRetire = noRetire + [ids.extractorTypeId] }
 def res = syncClassificationCatalog(classifications, (execution.getVariable('dataxrayUrl') ?: '').toString(),
                                     [indexIdAttrTypeId: ids.dataxrayIndexIdAttrTypeId,
-                                     noRetireTypeIds: annotatorsComplete ? [] : [ids.annotatorTypeId]])
+                                     noRetireTypeIds: noRetire])
 if (!annotatorsComplete) {
     res.failures << "Note: DataXray's full annotator list exceeds Collibra's External API response limit, so only annotators with findings were synced and no annotator was retired this run"
+}
+if (extractorsSkipped) {
+    res.failures << "Note: DataXray's extractor list exceeds Collibra's External API response limit, so extractors were not synced or retired this run"
 }
 execution.setVariable('syncCreatedCount', res.created)
 execution.setVariable('syncUpdatedCount', res.updated)
