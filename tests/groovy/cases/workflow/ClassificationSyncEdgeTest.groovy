@@ -30,11 +30,11 @@ test('an oversized extractor list is skipped, not retried, and no extractor is r
 
     assert r.state == 'completed' : r.toString()
     assert r.var('syncFailed') != true
-    assert status(existing) != 'Obsolete'                                   // not retired
-    assert fx.assets.values().any { it.typeId == ids.labelTypeId && it.name == 'Contacts' }   // label synced
-    assert fx.assets.values().any { it.typeId == ids.annotatorTypeId && it.name == 'Email' }  // annotator synced
-    assert r.var('syncFailures').toString().toLowerCase().contains('extractor')               // note present
-    assert dxr.requests.count { it.path == '/api/metadata-extractors' } == 1                  // not retried
+    assert status(existing) != 'Obsolete'
+    assert fx.assets.values().any { it.typeId == ids.labelTypeId && it.name == 'Contacts' }
+    assert fx.assets.values().any { it.typeId == ids.annotatorTypeId && it.name == 'Email' }
+    assert r.var('syncFailures').toString().toLowerCase().contains('extractor')
+    assert dxr.requests.count { it.path == '/api/metadata-extractors' } == 1
 }
 
 test('the extractor skip also fires when the refusal is an empty HTTP 500', variant: 'edge') {
@@ -44,7 +44,12 @@ test('the extractor skip also fires when the refusal is an empty HTTP 500', vari
 
     def r = run('sync-data-xray-classifications-nightly')
 
-    assert r.state == 'completed' && r.var('syncFailed') != true
+    // Not vacuous: the empty-500 must be recognised as a refusal (else the run
+    // retries and aborts → syncFailed), the skip note must fire (else it was a
+    // silent success), and the list must be asked for exactly once (not retried).
+    assert r.state == 'completed' && r.var('syncFailed') != true : r.toString()
+    assert r.var('syncFailures').toString().toLowerCase().contains('extractor')
+    assert dxr.requests.count { it.path == '/api/metadata-extractors' } == 1
 }
 
 test('on-demand: a skipped extractor list reaches the results task, not Sync Failed', variant: 'edge') {
@@ -53,6 +58,7 @@ test('on-demand: a skipped extractor list reaches the results task, not Sync Fai
 
     def r = run('sync-data-xray-classifications')
 
+    assert r.state == 'waiting' && r.task.formKey == 'syncResultsForm' : r.toString()
     assert r.var('syncFailed') != true
     assert r.var('syncFailuresDisplay').toString().toLowerCase().contains('extractor')
 }
@@ -67,5 +73,5 @@ test('a later run whose extractor list fits syncs and retires extractors normall
 
     run('sync-data-xray-classifications-nightly')
 
-    assert status(stale) == 'Obsolete'   // retirement resumes when the list is complete
+    assert status(stale) == 'Obsolete'
 }
