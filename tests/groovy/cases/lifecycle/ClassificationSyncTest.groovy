@@ -134,3 +134,15 @@ test('a moved classification deleted in DataXray is retired where it is (CAT-11)
 
     assert status(label) == 'Obsolete'
 }
+
+test('noRetireTypeIds spares that type from retirement (the extractor-list-skipped hotfix, #11405)') {
+    // A tagged extractor absent from this run's catalogue would be retired, but
+    // noRetireTypeIds (what the apply script passes when the extractor list was
+    // skipped as oversized) must leave it at its current status.
+    def ext = classification('IBAN', 'extractor', dxrId: 'e-1', tags: ['dataxray-classification-sync'])
+
+    delegate.syncClassificationCatalog([item(id: 'l-1', name: 'Contacts', type: 'LABEL')],
+                                       'https://dxr.example', [noRetireTypeIds: [ids.extractorTypeId]])
+
+    assert status(ext) != 'Obsolete'
+}

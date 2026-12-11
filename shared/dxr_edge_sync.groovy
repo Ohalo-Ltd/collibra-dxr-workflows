@@ -10,7 +10,8 @@
 // endpoint, so the Edge sync assembles the same items from smaller calls:
 //
 //   GET /api/tags                                labels (all; ~450 B each)
-//   GET /api/metadata-extractors                 extractors (all; usually few)
+//   GET /api/metadata-extractors                 extractors (all; usually few, but skipped when the
+//                                                list itself exceeds Collibra's cap — see below)
 //   GET /api/data-classes                        every annotator with full detail (~470 B each) —
 //                                                complete, but refused by Collibra above ~200 annotators
 //   fallback when that is refused as oversized:
@@ -20,10 +21,12 @@
 //                                                Collibra does not know yet or whose name changed
 //
 // In fallback mode the annotator list is incomplete (an annotator without hits
-// is invisible), so annotators are then NEVER retired by the Edge sync — only
-// labels and extractors, whose lists are always complete. Annotators already
-// known to Collibra are synced as *partial* items: presence, name and ids are
-// authoritative, their description/subtype/link attributes are left as they were.
+// is invisible), so annotators are then NEVER retired by the Edge sync. Labels
+// are always complete and are retired normally; so are extractors, except when
+// their own list exceeds Collibra's cap and is skipped — then extractors are
+// neither synced nor retired that run and the result notes it (#11405). Annotators
+// already known to Collibra are synced as *partial* items: presence, name and ids
+// are authoritative, their description/subtype/link attributes are left as they were.
 // The first fallback run costs one round trip per unknown annotator (~1 s each);
 // later runs cost a handful of requests.
 //
@@ -53,6 +56,7 @@ def startEdgeSync() {
     execution.setVariable('dxrSyncAnnotatorsComplete', false)
     execution.setVariable('dxrSyncQueue', '[]')
     execution.setVariable('dxrSyncFetched', 0)
+    execution.setVariable('dxrSyncSkippedLists', '[]')
     execution.setVariable('dxrStage', 'catalogue')
     execution.setVariable('dxrCatalogueIndex', 0)
     armEdgeRequest('GET', edgeSyncListRequests()[0].path, '')
@@ -73,6 +77,20 @@ def handleEdgeSyncPage(Map known, Closure onFatal) {
     def requests = edgeSyncListRequests()
     int idx = (execution.getVariable('dxrCatalogueIndex') ?: 0) as int
     if (!r.ok) {
+        if (stage == 'catalogue' && requests[idx].stage == 'extractors' && isEdgeRefusal(r)) {
+            // Collibra would not return the extractor list: skip it rather than
+            // retry a deterministic refusal, and spare extractors from retirement
+            // this run (#11405; the piecewise-fetch proper fix is #11406).
+            loggerApi.warn("Collibra did not return DataXray's extractor list (refused as oversized, or an empty server error) — skipping it; extractors will not be synced or retired by this run")
+            def skipped = readJsonVariable('dxrSyncSkippedLists', [])
+            skipped << 'extractors'
+            execution.setVariable('dxrSyncSkippedLists', groovy.json.JsonOutput.toJson(skipped))
+            edgeResetRetries()
+            execution.setVariable('dxrCatalogueIndex', idx + 1)
+            armEdgeRequest('GET', requests[idx + 1].path, '')
+            execution.setVariable('hasMoreWork', true)
+            return
+        }
         if (stage == 'catalogue' && requests[idx].stage == 'dataClasses' && isEdgeRefusal(r)) {
             // The complete annotator list does not fit under Collibra's response
             // cap: fall back to the annotators-with-findings list + per-item detail,
